@@ -20,6 +20,7 @@ class ReadContainer(object):
 
         # holds all the ambiguous reads, accessed by their rrid
         self._ambig_rds = dict()
+        self._packed = None
         # holds the ambiguous rrids belonging to each did. NOTE: This is not guaranteed to be updated!
         self._did_to_ambig_rrids = dict()
         # holding the unique reads (not rids) belonging to each did
@@ -32,6 +33,19 @@ class ReadContainer(object):
         self._uniq_pi = dict()
 
         self._unique_cov_dic = None
+
+    def pack_ambiguous(self):
+        if _PackedAmbiguous is not None and self._packed is None:
+            self._packed = _PackedAmbiguous(self._ambig_rds)
+            self._ambig_rds.clear()
+            self._did_to_ambig_rrids.clear()
+
+    def _unpack_ambiguous(self):
+        self._ambig_rds = self._packed.to_dict()
+        for rrid, mappings in self._ambig_rds.items():
+            for mapping in mappings:
+                self._did_to_ambig_rrids.setdefault(mapping[_r_DEST], []).append(rrid)
+        self._packed = None
 
     def _id_from_dest(self, dest):
         try:
@@ -73,6 +87,8 @@ class ReadContainer(object):
                 self._did_to_ambig_rrids[m[_r_DEST]] = [rrid]
 
     def add_pmp_sr(self, sr, pe, allowed_dests, max_mismatch, filtermaps, dest_dict):
+        if self._packed is not None:
+            self._unpack_ambiguous()
         cur = []
         if pe is None or pe:
             for pemap in sr.pe_maps:
@@ -107,7 +123,8 @@ class ReadContainer(object):
 
     def get_pi(self):
         pi = self._uniq_pi.copy()
-        for temp_reads in self._ambig_rds.values():
+        reads = self._packed.to_dict() if self._packed is not None else self._ambig_rds
+        for temp_reads in reads.values():
             qual_sum = sum(r[r_QUALITY] for r in temp_reads)
             if qual_sum == 0:
                 print('DEBUG')
@@ -127,6 +144,11 @@ class ReadContainer(object):
         return {k: float(v) / theta1sum for k, v in winning_hard.items()}
 
     def remove_dests(self, dests):
+        if not dests:
+            return
+        repack = self._packed is not None
+        if repack:
+            self._unpack_ambiguous()
         # some of the dels here are not required, but make the data structure more tidy and slightly smaller (memory-wise)
         dids = [self._dest_to_did[dest] for dest in dests]
         for did in dids:
@@ -157,6 +179,8 @@ class ReadContainer(object):
                 del self._unique_cov_dic[did]
         for dest in dests:
             del self._dest_to_did[dest]
+        if repack:
+            self.pack_ambiguous()
 
     def init_cov_dict(self, pi, min_bins, max_bins, min_reads, avg_read_length, lengthdict):
         # pi is the entire pi, which we can of course get through self.get_pi, but at this stage was already generated
@@ -199,8 +223,11 @@ class ReadContainer(object):
 
     def _get_cur_cov_dic(self, delta=None):
         cov_dic = {k: v.copy() for k, v in self._unique_cov_dic.items()}
+        if self._packed is not None and delta is not None:
+            return self._packed.coverage(cov_dic, self._reduced_len_dct, self.avg_read_length, delta)
         if delta is None:
-            for mpings in self._ambig_rds.values():
+            reads = self._packed.to_dict() if self._packed is not None else self._ambig_rds
+            for mpings in reads.values():
                 qualsum = sum(m[r_QUALITY] for m in mpings)
                 for m in mpings:
                     _add_read(cov_dic[m[_r_DEST]], m[r_POS1], m[r_POS2], self.avg_read_length, \
@@ -230,6 +257,8 @@ class ReadContainer(object):
                 if did not in theta1:
                     theta1[did] = theta1['_Minimum']
         pi = {self._dest_to_did[k]: v for k, v in pi.items()}
+        if self._packed is not None:
+            return self._packed.probabilities(pi, theta1, epsilon, use_theta)
         if _ambiguous_delta is not None:
             return _ambiguous_delta(self._ambig_rds, pi, theta1, epsilon, use_theta)
         for rrid, mpngs in self._ambig_rds.items():
@@ -255,6 +284,10 @@ class ReadContainer(object):
                 if did not in theta1:
                     theta1[did] = theta1['_Minimum']
         pi = {self._dest_to_did[k]: v for k, v in pi.items()}
+        if self._packed is not None:
+            delta.extend(self._packed.final_delta(pi, theta1, epsilon, use_theta,
+                                                  self._rrid_to_rid, self._did_to_dest))
+            return delta
         for rrid, mpngs in self._ambig_rds.items():
             if use_theta:
                 noms = tuple(
@@ -325,10 +358,16 @@ def _add_read(covmap, pos1, pos2, avg_read_length, koef, length):
 
 _add_read_python = _add_read
 _ambiguous_delta = None
+_PackedAmbiguous = None
 try:
     from coverage_helper import add_read as _add_read, ambiguous_delta as _ambiguous_delta
 except ImportError:
     # Keep source-only installations usable.
+    pass
+
+try:
+    from packed_icra import PackedAmbiguous as _PackedAmbiguous
+except ImportError:
     pass
 
 

@@ -1,0 +1,55 @@
+{
+  "termination_exit": 130,
+  "completed_before_interrupt": 1,
+  "completed_samples": 8,
+  "resume_preserved_sample_checkpoints": true,
+  "configuration": {
+    "samtools": 0,
+    "threads": 1,
+    "workers": 4
+  },
+  "final_rerun_preserved_matrices": true,
+  "max_smp_abs_diff": 0.0,
+  "trials": [
+    {
+      "config": {
+        "samtools": 0,
+        "threads": 4,
+        "workers": 1
+      },
+      "seconds": 8.044655882999905,
+      "peak_bytes": 247390208,
+      "status": "ok"
+    },
+    {
+      "config": {
+        "samtools": 0,
+        "threads": 2,
+        "workers": 2
+      },
+      "seconds": 7.446208608000006,
+      "peak_bytes": 599052288,
+      "status": "ok"
+    },
+    {
+      "config": {
+        "samtools": 0,
+        "threads": 1,
+        "workers": 3
+      },
+      "seconds": 11.656472694999934,
+      "peak_bytes": 746094592,
+      "status": "ok"
+    },
+    {
+      "config": {
+        "samtools": 0,
+        "threads": 1,
+        "workers": 4
+      },
+      "seconds": 6.857857007000007,
+      "peak_bytes": 940777472,
+      "status": "ok"
+    }
+  ]
+}

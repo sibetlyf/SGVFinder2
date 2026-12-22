@@ -193,6 +193,7 @@ def _initialize(fq1, fq2, pmpf, dlen_db_f, max_mismatch, consider_lengths,
     pi = {k: v / float(pisum) for k, v in pi.items()}
 
     theta1 = read_container.get_theta() if use_theta else None
+    read_container.pack_ambiguous()
 
     return read_container, pi, theta1, average_read_length, lengthdb
 

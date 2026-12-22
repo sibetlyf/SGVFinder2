@@ -116,3 +116,35 @@ Enable either with `--consider-lengths` or `--use-theta` if those were used in t
 Run `work_on_collection` on the output directory after all samples finish.
 
 See [the benchmark report](benchmarks/README.md) for measured throughput, memory use and output checks.
+The [packed ICRA benchmark](benchmarks/PACKED.md) compares the newer C++/AVX2 contiguous-array
+implementation with the preceding optimized release.
+
+### Linux automatic tuning and resumable cohort run
+
+With Bowtie2, Samtools and uv available, the launcher builds an isolated Python 3.10 environment
+and runs the complete pipeline from the manifest to `vsgv.pkl` and `dsgv.pkl`.
+
+```bash
+bash run-sgvfinder.sh --manifest /data/samples.tsv --db /db/reference --outfol /data/sgv-results
+```
+
+The runner detects CPU affinity, cgroup quotas and available RAM, first completes the largest
+input sample to measure a conservative per-worker memory budget, and benchmarks multiple
+configurations on bounded prefixes of real inputs. It selects the fastest successful measured
+configuration and uses the completed calibration sample in the final cohort. The pilot defaults
+to 25,000 read pairs per selected sample; use `--pilot-reads` and `--pilot-samples` to change it.
+If a reliable full-sample peak RSS is already available, `--worker-memory-gib` skips calibration.
+The default RAM budget uses 80% of available memory. `--memory-fraction`, `--max-workers`, and
+`--max-threads` provide resource ceilings. The runner halves sample concurrency if monitored RSS
+crosses the budget during production. Different read depths and mapping multiplicities can alter
+the production optimum; the measured pilot result is stored for inspection.
+
+To interrupt, press Ctrl+C or send SIGTERM to the launcher PID. Rerun the exact same command
+to resume, with the same manifest, database, and scientific parameters. Atomic sample checkpoints
+preserve completed BAM and SMP stages, and `.sgv-run/state.json` records the search and progress;
+logs and trial measurements are under `.sgv-run/`. Final matrices are written only after every
+sample map is available. A terminated ICRA iteration restarts that sample from its completed BAM.
+Use `--retune` to benchmark configurations again for unfinished samples on a changed machine.
+The default final output uses SMP and abundance checkpoints. Use `--keep-jsdel` if read-level
+assignments are required. To use an existing environment with the installed fork, set `SGV_PYTHON`
+to its Python executable.
