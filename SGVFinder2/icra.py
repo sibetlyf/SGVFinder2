@@ -5,13 +5,13 @@ import os
 import numpy as np
 from pathlib import Path
 from os.path import join, basename, exists
-from pandas import read_pickle
+from pandas import read_pickle, to_pickle
 from datetime import datetime
 from collections import defaultdict
 from .helpers.Bowtie2WrapperSlim import do_pair_simple, MapPreset
 from .helpers.ICRAUtils import timeit, _open_gz_indif
 from .helpers.ReadContainer import ReadContainer, _get_flank_size
-from .helpers.sam2pmp import sam2pmp, SourceReadSAM
+from .helpers.sam2pmp import sam2pmp, SourceReadSAM, iter_source_reads
 
 log_ = logging.getLogger('ICRA')
 
@@ -51,8 +51,20 @@ def single_file(
         threads=1, 
         senspreset=MapPreset.VERY_SENSITIVE,
         report_alns=20, 
-        max_ins=750
+        max_ins=750,
+        samtools_threads=None,
+        mmap_index=False,
+        compresslevel=1,
+        pmp_mode='disk',
+        sample_map_output=None,
+        sample_map_only=False,
+        x_coverage=0.01,
+        rate_param=10
     ):
+    if pmp_mode not in ('disk', 'direct'):
+        raise ValueError('pmp_mode must be disk or direct')
+    if sample_map_only and sample_map_output is None:
+        raise ValueError('sample_map_only requires sample_map_output')
     if not os.path.exists(outfol):
         print('Creating directory %s...'%outfol)
         Path(outfol).mkdir(parents=True, exist_ok=True)
@@ -74,23 +86,29 @@ def single_file(
     log_.debug('Loaded. Mapping file...')
 
     if not exists(outpref + '.bam'):
-        do_pair_simple(fq1, fq2, outpref, indexf, senspreset, report_alns, max_ins, threads)
+        do_pair_simple(fq1, fq2, outpref, indexf, senspreset, report_alns, max_ins, threads,
+                       samtools_threads, mmap_index)
     else:
         print('%s already exists, skipping mapping step...'%(outpref + '.bam'))
 
     log_.debug('Mapped. Converting to pmp')
-    if not exists(outpref + '.pmp'):
-        sam2pmp(outpref + '.bam', outpref + '.pmp', full=True)
+    if pmp_mode == 'disk' and not exists(outpref + '.pmp'):
+        sam2pmp(outpref + '.bam', outpref + '.pmp.tmp', full=True, compresslevel=compresslevel)
+        os.replace(outpref + '.pmp.tmp', outpref + '.pmp')
     #AYA DEBUG - i commented it out to save bam
     #_tryrm(outpref + '.bam')
     log_.debug('PMP ready. Running ICRA...')
     #if not exists('delta_new_for_debug.pkl'):
-    if not exists(outpref + '_1.jsdel'):
+    if not ((exists(outpref + '.jsdel') and exists(outpref + '.jspi')) or
+            all(exists(outpref + f'_{i}.jsdel') for i in range(1, 12))):
 
+        source_reads = None
+        if pmp_mode == 'direct' and not exists(outpref + '.pmp'):
+            source_reads = iter_source_reads(outpref + '.bam', full=False, include_read_data=False)
         read_container, pi, theta1, average_read_length, lengthdb = \
             _initialize(fq1, fq2, outpref + '.pmp', dlen_db_f, max_mismatch, consider_lengths, length_minimum,
                         length_maximum,
-                        min_reads, min_bins, max_bins, dense_region_coverage, dest_dictf, use_theta)
+                        min_reads, min_bins, max_bins, dense_region_coverage, dest_dictf, use_theta, source_reads)
         if len(pi) == 0:
             delta = {}
         else:
@@ -98,56 +116,61 @@ def single_file(
                                       min_reads, average_read_length, max_mismatch,
                                       lengthdb, dense_region_coverage, consider_lengths,
                                       epsilon, max_iterations, use_theta)
-        delta_new = [("", mappings) for i, (read_id, mappings) in enumerate(delta)]
+        del read_container
+        if sample_map_only:
+            from .svfinder import sample_map_from_delta
+            sample_map = sample_map_from_delta(average_read_length, delta, lengthdb, x_coverage, rate_param)
+            with gzip.open(outpref + '.jspi.tmp', 'wt', compresslevel=compresslevel) as of:
+                ujson.dump(pi, of)
+            os.replace(outpref + '.jspi.tmp', outpref + '.jspi')
+            _write_sample_map(sample_map, sample_map_output)
+            return outpref + '.jspi', None
+        delta_new = [("", mappings) for _, mappings in delta]
+        del delta
         #else:
             # delta_new = read_pickle('delta_new_for_debug.pkl')
             # average_read_length = 75
         print('this is the len of delta:')
         print(len(delta_new))
 
-        with gzip.open(outpref + '.jspi', 'wt') as of:
+        with gzip.open(outpref + '.jspi.tmp', 'wt', compresslevel=compresslevel) as of:
             ujson.dump(pi, of)
-        #half = get_ujson_splitting_point(delta_new)
-        half = int(len(delta_new)/2)
-        twenieth = int(len(delta_new)/20)
-        # if len(delta_new) > 50: #50000000:
-
-        #     lst1 = delta_new[0:half] # first half
-        #     print(1, len(lst1))
-        #     with gzip.open(outpref + '_1.jsdel', 'wt') as of:
-        #         ujson.dump([average_read_length, lst1], of)
-
-        #     start = half
-        #     for num in range(2,12):
-        #         if num == 11 :
-        #             lst = delta_new[start:]
-        #             print(num, len(lst))
-        #         else:
-        #             lst = delta_new[start: start+twenieth]
-        #             print(num, len(lst))
-        #         with gzip.open(outpref + f'_{num}.jsdel', 'wt') as of:
-        #             ujson.dump([average_read_length, lst], of)
-        #         start += twenieth
-
-        # else:
-        with gzip.open(outpref + '.jsdel', 'wt') as of:
+        with gzip.open(outpref + '.jsdel.tmp', 'wt', compresslevel=compresslevel) as of:
             ujson.dump([average_read_length, delta_new], of)
+        os.replace(outpref + '.jspi.tmp', outpref + '.jspi')
+        os.replace(outpref + '.jsdel.tmp', outpref + '.jsdel')
+        if sample_map_output is not None:
+            from .svfinder import sample_map_from_delta
+            sample_map = sample_map_from_delta(average_read_length, delta_new, lengthdb, x_coverage, rate_param)
+            _write_sample_map(sample_map, sample_map_output)
         return outpref + '.jspi', outpref + '.jsdel'
     else:
-        return outpref + '.jspi', outpref + '.jsdel'
+        if sample_map_output is not None:
+            from .svfinder import get_sample_map
+            sample_map = get_sample_map(outpref + '.jsdel', dlen_db_f, x_coverage, rate_param)
+            _write_sample_map(sample_map, sample_map_output)
+        return outpref + '.jspi', None if sample_map_only else outpref + '.jsdel'
+
+
+def _write_sample_map(sample_map, output):
+    temporary = str(output) + '.tmp'
+    to_pickle(sample_map, temporary)
+    os.replace(temporary, output)
 
 
 @timeit(log_, "%s: Parameter init complete. Time: %s", logging.INFO)
 def _initialize(fq1, fq2, pmpf, dlen_db_f, max_mismatch, consider_lengths,
                 length_minimum, length_maximum, min_reads, min_bins,
-                max_bins, dense_region_coverage, dest_dictf, use_theta):
+                max_bins, dense_region_coverage, dest_dictf, use_theta, source_reads=None):
     dest_dict = read_pickle(dest_dictf) if dest_dictf is not None else None
     average_read_length = _getaveragereadlength(fq1)
     lengthdb = read_pickle(dlen_db_f)
     read_container = ReadContainer()
     pe = fq2 is not None
     allowed_dests = {k for k, v in lengthdb.items() if length_minimum <= v <= length_maximum}
-    for sr in _load_from_file(pmpf):
+    if source_reads is None:
+        source_reads = _load_from_file(pmpf)
+    for sr in source_reads:
         read_container.add_pmp_sr(sr, pe, allowed_dests, max_mismatch, None, dest_dict)
     del dest_dict, allowed_dests
     pi = read_container.get_pi()

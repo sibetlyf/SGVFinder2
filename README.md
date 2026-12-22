@@ -83,3 +83,36 @@ SGVFinder offers several built-in commands to help run each step through a comma
 
 
 Note, you will need to install this package using `pip install` in order for these commands to work.
+
+### Parallel cohort processing
+
+This fork provides a sample-level batch runner, native ICRA coverage and probability kernels,
+and a direct BAM-to-ICRA path. Bowtie2 alignment sensitivity and ICRA convergence defaults are unchanged.
+
+Install into a dedicated environment on Linux with Bowtie2 and Samtools available:
+
+```bash
+uv venv --python 3.10
+uv pip install .
+```
+
+Create a tab-separated manifest with columns `sample`, `fq1`, and optionally `fq2`.
+Use absolute FASTQ paths and unique sample names. For four CPU cores, for example:
+
+```bash
+.venv/bin/python -m SGVFinder2.batch \
+  --manifest samples.tsv --db /path/to/reference --outfol /path/to/results \
+  --workers 4 --threads 1 --samtools-threads 0 --compresslevel 1
+```
+
+The batch runner defaults to direct BAM processing and a shared memory-mapped Bowtie2 index.
+It retains `.bam`, `.jspi`, and `.jsdel` files for each sample, and writes `.smp` files in the
+output directory. Add `--sample-map-only` when the downstream workflow only needs abundance
+and sample coverage maps; this bypasses read-level JSDEL serialization. Use `--pmp-mode disk`
+to keep a compressed PMP checkpoint. Use a fresh output directory when changing scientific parameters.
+
+The batch runner follows the Python `single_file` defaults for `consider_lengths` and `use_theta`.
+Enable either with `--consider-lengths` or `--use-theta` if those were used in the original workflow.
+Run `work_on_collection` on the output directory after all samples finish.
+
+See [the benchmark report](benchmarks/README.md) for measured throughput, memory use and output checks.

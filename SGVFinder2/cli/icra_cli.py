@@ -23,9 +23,12 @@ parser.add_argument('--length_minimum', help='Minimal genome length considered,'
 parser.add_argument('--length_maximum', help='Maximal genome length considered.', default=2e7, type=float)
 parser.add_argument('--use_theta',help='Theta is an extra algorithmic components that causes ICRA to converge faster',action='store_false')
 parser.add_argument('--debug', help='Logs debug output', action='store_true')
-parser.add_argument('--threads', help='Number of threads to use', default=1,type=float)
+parser.add_argument('--threads', help='Number of Bowtie2 search threads', default=1, type=int)
+parser.add_argument('--samtools_threads', help='Additional BAM compression threads', type=int, default=None)
+parser.add_argument('--compresslevel', help='Intermediate gzip compression level', type=int, choices=range(1, 10), default=1)
+parser.add_argument('--pmp_mode', choices=('disk', 'direct'), default='disk', help='Read BAM directly during ICRA or keep PMP checkpoint')
 parser.add_argument('--sensitivity', help='Bowtie2 sensitivity (defaults to very-sensitive)', default=MapPreset.VERY_SENSITIVE)
-parser.add_argument('--report_alignments', help='Bowtie2 alignment mode, specify `all` for -a or an integer for -k', default=20)
+parser.add_argument('--report_alignments', help='Bowtie2 alignment mode, specify `all` for -a or an integer for -k', default=20, type=lambda value: value if value == 'all' else int(value))
 parser.add_argument('--max_ins', help='Bowtie2 -X parameter, the maximum fragment length for valid paired-end alignments', default=750)
 parser.add_argument('--x_coverage', help = '`get_sample_map` param- the desired coverage across the genome in units of 100bp reads. This parameter is used to determine bin size: bin_size = rate_param/x_coverage (Default = 0.01)', type=float, default = 0.01)
 parser.add_argument('--rate_param', help = '`get_sample_map` param- the lower limit for the median number of reads per genomic bin. Genomes with coverage lower than rate_param will be discarded from the analysis (default = 10)', type = int, default = 10)
@@ -56,7 +59,10 @@ def run():
         threads=args.threads,
         senspreset=args.sensitivity,
         report_alns=args.report_alignments,
-        max_ins=args.max_ins
+        max_ins=args.max_ins,
+        samtools_threads=args.samtools_threads,
+        compresslevel=args.compresslevel,
+        pmp_mode=args.pmp_mode
     )
     print('Finished running ICRA, saving results to %s'%args.outfol)
     print('Running `get_sample_map` on %s, output will be saved to %s'%(jsdel_file,jsdel_file.replace('.jsdel','.smp')))

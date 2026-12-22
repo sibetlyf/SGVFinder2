@@ -230,6 +230,8 @@ class ReadContainer(object):
                 if did not in theta1:
                     theta1[did] = theta1['_Minimum']
         pi = {self._dest_to_did[k]: v for k, v in pi.items()}
+        if _ambiguous_delta is not None:
+            return _ambiguous_delta(self._ambig_rds, pi, theta1, epsilon, use_theta)
         for rrid, mpngs in self._ambig_rds.items():
             if use_theta:
                 noms = {(did, pos1, pos2): pi[did] * theta1[did] * qual for qual, pos1, pos2, did in mpngs}
@@ -319,6 +321,15 @@ def _add_read(covmap, pos1, pos2, avg_read_length, koef, length):
             covmap[i] += (koef * binlength / avg_read_length)
     else:
         covmap[ind1] += koef
+
+
+_add_read_python = _add_read
+_ambiguous_delta = None
+try:
+    from coverage_helper import add_read as _add_read, ambiguous_delta as _ambiguous_delta
+except ImportError:
+    # Keep source-only installations usable.
+    pass
 
 
 def _calc_qual(pmap_map):

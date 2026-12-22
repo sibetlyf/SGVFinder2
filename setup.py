@@ -5,6 +5,7 @@ from Cython.Distutils import build_ext
 ext_modules = [
     Extension("Delta", ["SGVFinder2/helpers/Delta.pyx"]),
     Extension("sam2pmp_helper", ["SGVFinder2/helpers/sam2pmp_helper.pyx"]),
+    Extension("coverage_helper", ["SGVFinder2/helpers/coverage_helper.pyx"]),
 ]
 
 setup(
@@ -23,7 +24,7 @@ setup(
         "pysam",
         "scipy",
         "bokeh",
-        "Bio"
+        "biopython"
     ],
     python_requires=">=3",
     license="Apache-2.0",

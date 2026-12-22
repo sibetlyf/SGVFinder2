@@ -4,8 +4,10 @@ This wrapper covers ONLY fastq queries, ONLY phred33 quality, ONLY presets, NO s
 NO reporting tweaking, NO effort tweaking, PE only fw/rev, NO output options except metric file,
 print NOTHING to stderr except errors.
 '''
-from .ICRAUtils import _shell_command
 import logging
+import os
+import shlex
+import subprocess
 
 log_ = logging.getLogger(__name__)
 
@@ -18,12 +20,61 @@ class MapPreset:
     VERY_FAST = 'very-fast'
     ALL_LIST = [VERY_FAST, FAST, SENSITIVE, VERY_SENSITIVE]
 
-def do_pair_simple(fq1, fq2, outprefix, indexf, senspreset, report_alns, max_ins, threads):
+def do_pair_simple(fq1, fq2, outprefix, indexf, senspreset, report_alns, max_ins, threads,
+                   samtools_threads=None, mmap_index=False):
     if fq2 is None:
-        dose(fq1, outprefix, indexf, True, False, senspreset, report_alns, None, threads)
+        dose(fq1, outprefix, indexf, True, False, senspreset, report_alns, None, threads,
+             samtools_threads, mmap_index)
     else:
         dope(fq1, fq2, outprefix, indexf, True, False, senspreset, report_alns, 0, max_ins, True, True, False, False,
-             False, None, threads)
+             False, None, threads, samtools_threads, mmap_index)
+
+
+def _compression_threads(threads, samtools_threads):
+    if samtools_threads is None:
+        return max(0, min(2, threads - 1))
+    if samtools_threads < 0:
+        raise ValueError('samtools_threads must be non-negative')
+    return samtools_threads
+
+
+def _mapping_options(preset, report_alns, metfile, threads, mmap_index):
+    options = ['--' + preset]
+    if report_alns == 'all':
+        options.append('-a')
+    elif report_alns > 1:
+        options.extend(['-k', str(report_alns)])
+    if metfile is not None:
+        options.extend(['--met-file', str(metfile)])
+    if mmap_index:
+        options.append('--mm')
+    return options + ['--quiet', '-p', str(threads)]
+
+
+def _run_mapping(command, output_prefix, bam, compression_threads):
+    output_prefix = str(output_prefix)
+    if not bam:
+        command.extend(['-S', output_prefix + '.sam'])
+        log_.debug(shlex.join(command))
+        subprocess.run(command, check=True)
+        return
+    samtools = ['samtools', 'view', '-bS', '-@', str(compression_threads), '-']
+    log_.debug('%s | %s', shlex.join(command), shlex.join(samtools))
+    temporary = output_prefix + '.bam.tmp'
+    try:
+        with open(temporary, 'wb') as output, subprocess.Popen(command, stdout=subprocess.PIPE) as bowtie:
+            try:
+                sam = subprocess.run(samtools, stdin=bowtie.stdout, stdout=output)
+            finally:
+                bowtie.stdout.close()
+            bowtie_status = bowtie.wait()
+            if bowtie_status:
+                raise subprocess.CalledProcessError(bowtie_status, command)
+            sam.check_returncode()
+        os.replace(temporary, output_prefix + '.bam')
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
 
 
 def dope(input1, input2, output_prefix, indexf, bam=True,  # positional args
@@ -33,23 +84,15 @@ def dope(input1, input2, output_prefix, indexf, bam=True,  # positional args
          minins=0, maxins=500, no_mixed=False, no_discordant=False,  # PE options
          dovetail=False, no_contain=False, no_overlap=False,  # PE options
          metfile=None,  # Optional output metric to file
-         threads=1):
+         threads=1, samtools_threads=None, mmap_index=False):
     if local:
         preset = preset + '-local'
-    alns = '-a ' if report_alns == 'all' else '-k {} '.format(report_alns) if report_alns > 1 else ''
-    no_mixed = '--no-mixed ' if no_mixed else ''
-    no_discordant = '--no-discordant ' if no_discordant else ''
-    dovetail = '--dovetail' if dovetail else ''
-    no_contain = '--no-contain' if no_contain else ''
-    no_overlap = '--no-overlap' if no_overlap else ''
-    metfile = '--met-file {} '.format(metfile) if metfile is not None else ''
-    bam = '| samtools view -bS -@ {} - > {}.bam'.format(threads - 1, output_prefix) if bam else ''
-    sam = '' if bam else '-S {}.sam '
-    cmd = ('{bin} -x {indexf} -1 {input1} -2 {input2} {sam}--{preset} {alns} ' + \
-           '-I {minins} -X {maxins} {no_mixed}{no_discordant}{dovetail}{no_contain}{no_overlap} ' + \
-           '{metfile} --quiet -p {threads} {bam}').format(bin=BOWTIE_BIN, **locals())
-    _ = _shell_command(cmd, loglevel=logging.DEBUG)
-    # TODO: return something?
+    cmd = [BOWTIE_BIN, '-x', str(indexf), '-1', str(input1), '-2', str(input2),
+           '-I', str(minins), '-X', str(maxins)]
+    cmd.extend(flag for enabled, flag in ((no_mixed, '--no-mixed'), (no_discordant, '--no-discordant'),
+               (dovetail, '--dovetail'), (no_contain, '--no-contain'), (no_overlap, '--no-overlap')) if enabled)
+    cmd.extend(_mapping_options(preset, report_alns, metfile, threads, mmap_index))
+    _run_mapping(cmd, output_prefix, bam, _compression_threads(threads, samtools_threads))
 
 
 def dose(inputf, output_prefix, indexf, bam=True,  # positional args
@@ -57,20 +100,12 @@ def dose(inputf, output_prefix, indexf, bam=True,  # positional args
          preset=MapPreset.SENSITIVE,  # using class MapPreset
          report_alns=1,  # positive integer or 'all'
          metfile=None,  # Optional output metric to file
-         threads=1):
+         threads=1, samtools_threads=None, mmap_index=False):
     if local:
         preset = preset + '-local'
-    alns = '-a ' if report_alns == 'all' else '-k {} '.format(report_alns) if report_alns > 1 else ''
-    metfile = '--met-file {} '.format(metfile) if metfile is not None else ''
-    bam = '| samtools view -bS -@ {} - > {}.bam'.format(threads - 1, output_prefix) if bam else ''
-    sam = '' if bam else '-S {}.sam '
-    cmd = ('{bin} -x {indexf} -U {inputf} {sam}--{preset} {alns}' + \
-           '{metfile} --quiet -p {threads} {bam}').format(bin=BOWTIE_BIN, **locals())
-    print(cmd)
-    retval = _shell_command(cmd, loglevel=logging.DEBUG)
-    if len(retval.splitlines()) > 0 and retval.splitlines()[-1].startswith('(ERR):'):
-        log_.error(retval)
-        assert 1==0, 'Bowtie failed'
+    cmd = [BOWTIE_BIN, '-x', str(indexf), '-U', str(inputf)]
+    cmd.extend(_mapping_options(preset, report_alns, metfile, threads, mmap_index))
+    _run_mapping(cmd, output_prefix, bam, _compression_threads(threads, samtools_threads))
 
 
 if __name__ == '__main__':

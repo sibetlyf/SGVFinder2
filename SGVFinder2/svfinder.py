@@ -28,7 +28,6 @@ def get_sample_map(
         rate_param=10
     ):
     lengthdb = read_pickle(lengthdbpath)
-    bin_size = int(rate_param / float(x_coverage))
 
     ########ADDED BY AYA FEB 2020 to overcome giant jsdel sizes
     splts = delta_fname.split('.')
@@ -47,6 +46,12 @@ def get_sample_map(
             average_read_length, delta = ujson.load(inf)
 
 
+    return sample_map_from_delta(average_read_length, delta, lengthdb, x_coverage, rate_param)
+
+
+def sample_map_from_delta(average_read_length, delta, lengthdb, x_coverage=0.01, rate_param=10):
+    """Accumulate coverage from an already loaded ICRA result."""
+    bin_size = int(rate_param / float(x_coverage))
     bacid_maps = dict()
     for _, mapngs in delta:
         for dest_id, pos1, pos2, used_koef, _ in mapngs:

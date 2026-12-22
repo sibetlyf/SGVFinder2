@@ -17,22 +17,29 @@ del logging
 
 
 @timeit(log_)
-def sam2pmp(samfile, pmpfile, full=True):
-    unmapped = 0
+def sam2pmp(samfile, pmpfile, full=True, compresslevel=9):
+    with gzip.open(pmpfile, 'wt', compresslevel=compresslevel) as of:
+        for curr in iter_source_reads(samfile, full):
+            ujson.dump(curr.to_ser(), of)
+            of.write('\n')
+
+
+def iter_source_reads(samfile, full=True, include_read_data=True):
+    """Yield query-name groups without materializing or serializing the BAM."""
     save = pysam.set_verbosity(0)
-    f = pysam.AlignmentFile(samfile)
-    pysam.set_verbosity(save)
-    with gzip.open(pmpfile, 'wt') as of:
+    try:
+        f = pysam.AlignmentFile(samfile)
+    finally:
+        pysam.set_verbosity(save)
+    with f:
         for _, grp in groupby(f, attrgetter('query_name')):
             alngrp = list(grp)
             if _readunmapped(alngrp):
-                unmapped += 1
                 continue
-            curr = SourceReadSAM.from_alngroup(alngrp, full)
+            curr = SourceReadSAM.from_alngroup(alngrp, full, include_read_data)
             if len(curr) > 0:
                 curr.sort()
-                ujson.dump(curr.to_ser(), of)
-                of.write('\n')
+                yield curr
 
 
 def _get_map_quality(aln):
@@ -81,7 +88,7 @@ def _se_from_aln(aln, unique, full):
         nm, md, asc = _get_nm_md_as(aln)
         return DestMap_se(refname, nm, _get_strand(aln), aln.pos,
                           aln.cigarstring, _get_pe_end(aln), md, asc, qual)
-    return DestMap_se_part(refname, dict(aln.tags)['NM'], _get_strand(aln),
+    return DestMap_se_part(refname, aln.get_tag('NM'), _get_strand(aln),
                            aln.pos, _get_pe_end(aln), qual)
 
 
@@ -95,8 +102,8 @@ def _pe_from_aln(aln1, aln2, unique, full):
                           _get_strand(aln1), _get_strand(aln2), aln1.pos, aln2.pos,
                           aln1.cigarstring, aln2.cigarstring, md1, md2, asc1, asc2,
                           qual1, qual2)
-    return DestMap_pe_part(aln1.reference_name.split()[0], dict(aln1.tags)['NM'],
-                           dict(aln2.tags)['NM'], _get_strand(aln1), _get_strand(aln2),
+    return DestMap_pe_part(aln1.reference_name.split()[0], aln1.get_tag('NM'),
+                           aln2.get_tag('NM'), _get_strand(aln1), _get_strand(aln2),
                            aln1.pos, aln2.pos, qual1, qual2)
 
 
@@ -125,20 +132,22 @@ class SourceReadSAM(object):
         return [[ord(c) - 33 for c in st] for st in letterqual]
 
     @classmethod
-    def from_alngroup(cls, alngrp, full):
+    def from_alngroup(cls, alngrp, full, include_read_data=True):
         fst = alngrp[0]
-        res = cls(fst.query_name, [fst.query_sequence], [fst.query_qualities.tolist()], full)
+        seq = [fst.query_sequence] if include_read_data else []
+        quals = [fst.query_qualities.tolist()] if include_read_data else []
+        res = cls(fst.query_name, seq, quals, full)
         read1, read2 = None, None
         seen_read1 = fst.is_read1
         seen_read2 = fst.is_read2
         unique = (len(alngrp) == 1) \
                  or ((len(alngrp) == 2) and (alngrp[0].is_read1 ^ alngrp[1].is_read1))
         for aln in alngrp:
-            if not seen_read1 and aln.is_read1:
+            if include_read_data and not seen_read1 and aln.is_read1:
                 res.seq.insert(0, aln.query_sequence)
                 res.quals.insert(0, aln.query_qualities.tolist())
                 seen_read1 = True
-            if not seen_read2 and aln.is_read2:
+            if include_read_data and not seen_read2 and aln.is_read2:
                 res.seq.append(aln.query_sequence)
                 res.quals.append(aln.query_qualities.tolist())
                 seen_read2 = True
